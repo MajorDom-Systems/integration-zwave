@@ -28,6 +28,8 @@ import {
 	AddNodeToNetworkRequestStatusReport,
 	AddNodeType,
 	ApplicationUpdateRequestSmartStartHomeIDReceived,
+	HardResetCallback,
+	HardResetRequest,
 	IsFailedNodeRequest,
 	IsFailedNodeResponse,
 	RemoveFailedNodeRequest,
@@ -55,6 +57,9 @@ import { BEHAVIORS, RECIPES, qrCode } from "./catalogue.mjs";
 
 // stdout carries the protocol only: the libraries' console output goes to stderr
 console.log = console.info = console.debug = console.warn = console.error;
+
+// zwave-js 15.31 parses a host's HardResetRequest with its base's `from`, which calls itself: the mock overflows
+Object.defineProperty(HardResetRequest, "from", { value: (raw) => new HardResetRequest({ callbackId: raw.payload[0] }) });
 
 const HOME_ID = 0x7e570001;
 const OWN_NODE_ID = 1;
@@ -196,6 +201,16 @@ class Network {
 	behaviors() {
 		const network = this;
 		return [
+			{
+				// a hard reset, which the mock does not know: the controller forgets its nodes, on a new home ID
+				async onHostMessage(controller, msg) {
+					if (!(msg instanceof HardResetRequest)) return;
+					for (const node of [...controller.nodes.values()]) controller.removeNode(node);
+					controller.homeId += 1;
+					await controller.sendMessageToHost(withPayload(new HardResetCallback({ callbackId: msg.callbackId }), [msg.callbackId]));
+					return true;
+				},
+			},
 			{
 				// SmartStart, which the mock does not know: zwave-js listens for provisioned devices while it has some,
 				// and includes one by its DSK when it asks to join (`power_on`)
