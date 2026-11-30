@@ -29,6 +29,7 @@ from zwave_js_server.const import (
     SecurityClass,
     SetValueStatus,
 )
+from zwave_js_server.exceptions import InvalidServerVersion
 from zwave_js_server.model.controller import Controller
 from zwave_js_server.model.controller.inclusion_and_provisioning import InclusionGrant
 from zwave_js_server.model.node import Node
@@ -729,7 +730,7 @@ class ZwaveController(AbstractController[ZwaveDevice, ZwaveParameter, Any, Zwave
             result = await client.async_send_command(
                 {"command": "node.get_supported_notification_events", "nodeId": node.node_id}, require_schema=43
             )
-        except Exception:  # noqa: BLE001  an older server: no keypad or Notification CC event parameters
+        except InvalidServerVersion:  # an older server: no keypad or Notification CC event parameters
             log.warning(f"[PAIR] node_id={node.node_id}: supported notification events unknown", exc_info=True)
             return []
         return result.get("events", [])

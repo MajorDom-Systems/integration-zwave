@@ -69,6 +69,26 @@ async def test_fetch_returns_the_device_the_hub_saved_with_its_parameters(
     assert (await stored(controller, device.physical_id)).parameters == []  # nor saved by the integration
 
 
+async def test_fetch_never_returns_a_device_short_of_parameters_it_failed_to_read(
+    controller: ZwaveController, output: RecordingControllerOutput, network: MockNetwork, monkeypatch
+):
+    await controller.start()
+    device = await pair(controller, output, network)
+    client = controller._controller().client
+    send = client.async_send_command
+
+    async def failing(message: dict, **kwargs):
+        if message["command"] == "node.get_supported_notification_events":
+            raise TimeoutError
+        return await send(message, **kwargs)
+
+    monkeypatch.setattr(client, "async_send_command", failing)
+
+    # the Hub drops the parameters a fetch leaves out: an unread part fails the fetch, the Hub keeps what it has
+    with pytest.raises(TimeoutError):
+        await controller.fetch(device)
+
+
 async def test_identity_is_derived_through_the_sdk_helpers(
     controller: ZwaveController, output: RecordingControllerOutput, network: MockNetwork
 ):
