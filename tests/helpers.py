@@ -45,14 +45,16 @@ def hub_draft(discovery: Discovery, name: str = "Hall lamp") -> ZwaveDeviceState
 async def hub_pairs(
     controller: ZwaveController, discovery: Discovery, name: str = "Hall lamp", draft: ZwaveDeviceState | None = None
 ) -> ZwaveDevice:
-    """Pairs as the Hub does: saves what `pair_device` returns, reports it connected, then fetches it."""
+    """Pairs as the Hub does: saves what `pair_device` returns, reports it connected, saves what `fetch` returns."""
     paired = await controller.pair_device(discovery, draft or hub_draft(discovery, name), None)
     async with controller.platform.device_repository(controller) as repo:
         await repo.save(paired)
     await controller.output.controller_did_connect_device(controller, physical_id=paired.physical_id)
-    device = await stored(controller, paired.physical_id)
-    await controller.fetch(device)
-    return device
+    read = await controller.fetch(await stored(controller, paired.physical_id))
+    assert read is not None
+    async with controller.platform.device_repository(controller) as repo:
+        await repo.save(read)
+    return await stored(controller, paired.physical_id)
 
 
 async def discover(

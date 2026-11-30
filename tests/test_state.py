@@ -9,7 +9,7 @@ from majordom_integration_sdk.schemas.parameter import (
 from majordom_integration_sdk.testing import RecordingControllerOutput
 
 from majordom_zwave import ZwaveController
-from tests.helpers import assert_values_match_parameters, changes, pair, param, values, wait_for_value
+from tests.helpers import assert_values_match_parameters, pair, param, wait_for_value
 from tests.network import MockNetwork
 
 SWITCH = "37-0-targetValue"
@@ -17,15 +17,17 @@ LEVEL = "38-0-targetValue"
 TEMPERATURE = "49-0-Air temperature"
 
 
-async def test_pairing_reports_the_current_value_of_every_readable_parameter(
+async def test_fetch_returns_the_current_value_of_every_readable_parameter(
     controller: ZwaveController, output: RecordingControllerOutput, network: MockNetwork
 ):
     await controller.start()
     device = await pair(controller, output, network, 5, "sensor")
 
+    read = await controller.fetch(device)
+
+    assert read is not None
     temperature = param(device, TEMPERATURE)
-    assert values(output, temperature.id) == [21]
-    assert_values_match_parameters(output, device)
+    assert {p.id: p.value for p in read.parameters}[temperature.id] == 21
 
 
 async def test_changes_made_on_the_device_are_reported(
@@ -64,8 +66,11 @@ async def test_fahrenheit_readings_are_reported_in_celsius(
     device = await pair(controller, output, network, 5, "sensor_fahrenheit")
     temperature = param(device, TEMPERATURE)
 
+    read = await controller.fetch(device)
+
     assert temperature.unit == ParameterUnit.celsius
-    assert values(output, temperature.id) == [21]  # 69.8 °F
+    assert read is not None
+    assert {p.id: p.value for p in read.parameters}[temperature.id] == 21  # 69.8 °F
 
 
 async def test_a_level_is_a_percentage(
@@ -126,7 +131,7 @@ async def test_parameters_of_another_endpoint_are_told_apart(
     }
 
 
-async def test_fetch_reports_the_current_values(
+async def test_fetch_returns_the_current_values_and_reports_nothing(
     controller: ZwaveController, output: RecordingControllerOutput, network: MockNetwork
 ):
     await controller.start()
@@ -134,8 +139,8 @@ async def test_fetch_reports_the_current_values(
     switch = param(device, SWITCH)
     output.events.clear()
 
-    await controller.fetch(device)
+    read = await controller.fetch(device)
 
-    assert values(output, switch.id) == [False]
-    assert {c.parameter_id for c in changes(output)} <= {p.id for p in device.parameters}
-    assert_values_match_parameters(output, device)
+    assert read is not None
+    assert {p.id: p.value for p in read.parameters}[switch.id] is False
+    assert not output.events

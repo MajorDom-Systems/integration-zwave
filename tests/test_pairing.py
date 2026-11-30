@@ -47,6 +47,48 @@ async def test_pairing_completes_the_device_the_hub_saved(
     assert device.physical_id not in controller.discoveries
 
 
+async def test_fetch_returns_the_device_the_hub_saved_with_its_parameters(
+    controller: ZwaveController, output: RecordingControllerOutput, network: MockNetwork
+):
+    await controller.start()
+    discovery = await discover(controller, output, network, 5, "switch")
+
+    paired = await controller.pair_device(discovery, hub_draft(discovery), None)
+    async with controller.platform.device_repository(controller) as repo:
+        await repo.save(paired)
+    device = await stored(controller, paired.physical_id)
+    output.events.clear()
+
+    read = await controller.fetch(device)
+
+    assert read is not None
+    assert read.available is True
+    assert read.main_parameter
+    assert {p.integration_data.value_id.split("-", 1)[1]: p.value for p in read.parameters}[BINARY_SWITCH] is False
+    assert not output.events  # the Hub saves what fetch returns: nothing is reported
+    assert (await stored(controller, device.physical_id)).parameters == []  # nor saved by the integration
+
+
+async def test_fetch_never_returns_a_device_short_of_parameters_it_failed_to_read(
+    controller: ZwaveController, output: RecordingControllerOutput, network: MockNetwork, monkeypatch
+):
+    await controller.start()
+    device = await pair(controller, output, network)
+    client = controller._controller().client
+    send = client.async_send_command
+
+    async def failing(message: dict, **kwargs):
+        if message["command"] == "node.get_supported_notification_events":
+            raise TimeoutError
+        return await send(message, **kwargs)
+
+    monkeypatch.setattr(client, "async_send_command", failing)
+
+    # the Hub drops the parameters a fetch leaves out: an unread part fails the fetch, the Hub keeps what it has
+    with pytest.raises(TimeoutError):
+        await controller.fetch(device)
+
+
 async def test_identity_is_derived_through_the_sdk_helpers(
     controller: ZwaveController, output: RecordingControllerOutput, network: MockNetwork
 ):
@@ -87,8 +129,7 @@ async def test_pair_device_fills_the_draft_and_changes_nothing_in_the_hub(
     assert (paired.physical_id, paired.name, paired.room_id) == (discovery.id, "Porch", ROOM)
     assert paired.integration_data is not None
     assert (paired.integration_data.home_id, paired.integration_data.node_id) == (HOME_ID, 5)
-    assert paired.parameters
-    assert paired.main_parameter
+    assert paired.parameters == []  # fetch reads them
     assert paired.available is True
     async with controller.platform.device_repository(controller) as repo:
         assert await repo.get(physical_id=discovery.id) is None
@@ -222,7 +263,7 @@ async def test_losing_the_server_ends_a_pairing_that_waits_for_the_interview(
     assert discovery.id in controller.discoveries
 
 
-async def test_a_pairing_that_outlives_a_stop_returns_nothing(
+async def test_a_fetch_that_outlives_a_stop_returns_nothing(
     controller: ZwaveController,
     output: RecordingControllerOutput,
     network: MockNetwork,
@@ -239,12 +280,15 @@ async def test_a_pairing_that_outlives_a_stop_returns_nothing(
         return []
 
     monkeypatch.setattr(controller, "_supported_notification_events", slow_read)
-    pairing = asyncio.create_task(controller.pair_device(discovery, hub_draft(discovery), None))
+    paired = await controller.pair_device(discovery, hub_draft(discovery), None)
+    async with controller.platform.device_repository(controller) as repo:
+        await repo.save(paired)
+    fetching = asyncio.create_task(controller.fetch(await stored(controller, paired.physical_id)))
     await reading.wait()
     await controller.stop()
 
-    with pytest.raises(ConnectionError, match="pair the device again"):
-        await pairing
+    with pytest.raises(ConnectionError, match="fetch it again"):
+        await fetching
     assert discovery.id not in output.connected_devices
 
 

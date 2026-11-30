@@ -17,7 +17,10 @@ async def test_a_sleeping_device_pairs_and_reports_its_battery(
     await controller.start()
     device = await pair(controller, output, network, 5, "sleeping")  # awake while it is included
 
-    assert values(output, param(device, "128-0-level").id) == [87]
+    read = await controller.fetch(device)
+
+    assert read is not None
+    assert {p.id: p.value for p in read.parameters}[param(device, "128-0-level").id] == 87
 
 
 async def test_a_command_to_a_sleeping_device_waits_for_its_wake_up(

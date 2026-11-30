@@ -29,6 +29,7 @@ from zwave_js_server.const import (
     SecurityClass,
     SetValueStatus,
 )
+from zwave_js_server.exceptions import InvalidServerVersion
 from zwave_js_server.model.controller import Controller
 from zwave_js_server.model.controller.inclusion_and_provisioning import InclusionGrant
 from zwave_js_server.model.node import Node
@@ -389,21 +390,9 @@ class ZwaveController(AbstractController[ZwaveDevice, ZwaveParameter, Any, Zwave
                 raise ValueError("Z-Wave credentials are given when opening the pairing window")
             await self._wait_until_ready(node)
 
-            events = mapper.event_parameters(node, await self._supported_notification_events(node))
-            parameters = self._build_parameters(draft.physical_id, node, events)
-            main = mapper.main_value(node)
-            main_id = self._parameter_id(draft.physical_id, main[0].value_id) if main else None
-            for parameter in parameters:
-                if main and parameter.id == main_id:
-                    parameter.default_value = main[1]
             if self._zwave_client is not connection:
                 # Stopped, restarted or reconnected meanwhile: refused, and the next connection offers the node again
                 raise ConnectionError("Z-Wave stopped or lost zwave-js-server while pairing: pair the device again")
-            schema = "\n\t".join(
-                f"{p.role:8} {p.visibility:8} {p.data_type:8} {p.name} ({p.integration_data.value_id})"
-                for p in parameters
-            )
-            log.debug(f"[PAIR] node_id={node.node_id} mapped schema\n\t{schema}")
         except Exception as exc:
             log.warning(f"[PAIR] pairing {discovery.id} failed: {exc}")
             if discovery.id in self._discoveries:  # not lost meanwhile, nor gone with a stop
@@ -416,10 +405,6 @@ class ZwaveController(AbstractController[ZwaveDevice, ZwaveParameter, Any, Zwave
         # reaches it before the device exists
         return draft.model_copy(
             update={
-                "parameters": parameters,
-                "main_parameter": main_id
-                if any(p.id == main_id and p.can_be_main_parameter for p in parameters)
-                else None,
                 "available": True,
                 "last_error": None,
                 "integration_data": ZwaveDeviceIntegrationData(
@@ -520,23 +505,42 @@ class ZwaveController(AbstractController[ZwaveDevice, ZwaveParameter, Any, Zwave
             await asyncio.sleep(self.IDENTIFY_PERIOD)
         log.debug(f"[IDENTIFY] node_id={node.node_id} blinked")
 
-    async def fetch(self, device: ZwaveDevice):
+    async def fetch(self, device: ZwaveDevice) -> ZwaveDeviceState | None:
         node = self._nodes.get(device.physical_id) or self._adoptable(device)
         if node is None:
             raise ConnectionError(f"Device {device.name} is not connected")
+        connection = self._zwave_client  # the run token: the node is this connection's
+        events = mapper.event_parameters(node, await self._supported_notification_events(node))
+        parameters = self._build_parameters(device.physical_id, node, events)
+        if self._zwave_client is not connection:  # stopped, restarted or reconnected while the node was read
+            raise ConnectionError("Z-Wave stopped or lost zwave-js-server while reading the device: fetch it again")
         if device.physical_id not in self._unsubscribe:  # just paired or its subscription is gone: never twice
             self._available.setdefault(device.physical_id, device.available)  # the Hub's own record of it
             self._joined.pop(device.physical_id, None)
             self._discoveries.pop(device.physical_id, None)
-            events = {
-                p.integration_data.value_id: p.valid_values
-                for p in device.parameters
-                if p.integration_data.value_id not in node.values  # an event parameter (of a notification)
-            }
-            self._bind(device.physical_id, node, events)
+            self._bind(
+                device.physical_id,
+                node,
+                {p.integration_data.value_id: p.valid_values for p in parameters if p.role == ParameterRole.event},
+            )
         await self._update_availability(device.physical_id, node)
-        if node.status != NodeStatus.DEAD:  # a sleeping node answers from what it last reported
-            await self._report_snapshot(device.physical_id, node)
+        if node.status == NodeStatus.DEAD:
+            return None
+        main = mapper.main_value(node)
+        main_id = self._parameter_id(device.physical_id, main[0].value_id) if main else None
+        for parameter in parameters:
+            if main and parameter.id == main_id:
+                parameter.default_value = main[1]
+        return ZwaveDeviceState.model_validate(
+            device.model_dump(exclude={"parameters"})
+            | {
+                "parameters": parameters,
+                "main_parameter": main_id
+                if any(p.id == main_id and p.can_be_main_parameter for p in parameters)
+                else None,
+                "available": True,
+            }
+        )
 
     async def send_command(self, command: DeviceCommand, device: ZwaveDevice, parameter: ZwaveParameter):
         node = self._nodes.get(device.physical_id)
@@ -726,7 +730,7 @@ class ZwaveController(AbstractController[ZwaveDevice, ZwaveParameter, Any, Zwave
             result = await client.async_send_command(
                 {"command": "node.get_supported_notification_events", "nodeId": node.node_id}, require_schema=43
             )
-        except Exception:  # noqa: BLE001  an older server: no keypad or Notification CC event parameters
+        except InvalidServerVersion:  # an older server: no keypad or Notification CC event parameters
             log.warning(f"[PAIR] node_id={node.node_id}: supported notification events unknown", exc_info=True)
             return []
         return result.get("events", [])
@@ -734,11 +738,12 @@ class ZwaveController(AbstractController[ZwaveDevice, ZwaveParameter, Any, Zwave
     def _build_parameters(
         self, physical_id: UUID, node: Node, events: list[mapper.EventParameter]
     ) -> list[ParameterState[ZwaveParameterIntegrationData]]:
-        """The device's parameters; their values reach the Hub as events (the snapshot after pairing)."""
+        """The device's parameters with their current values."""
         parameters: list[ParameterState[ZwaveParameterIntegrationData]] = []
         pairs = mapper.parameter_values(node)
         for (value, state), name in zip(pairs, mapper.names(pairs), strict=True):
             low, high, step = mapper.limits(value)
+            readable = mapper.role(value) != ParameterRole.event and (value.metadata.readable or state is not None)
             parameters.append(
                 ParameterState[ZwaveParameterIntegrationData](
                     id=self._parameter_id(physical_id, value.value_id),
@@ -751,6 +756,7 @@ class ZwaveController(AbstractController[ZwaveDevice, ZwaveParameter, Any, Zwave
                     min_step=step,
                     unit=mapper.unit(value),
                     valid_values=mapper.valid_values(value),
+                    value=mapper.to_hub(state or value, (state or value).value) if readable else None,
                     integration_data=ZwaveParameterIntegrationData(
                         value_id=value.value_id, state_value_id=state.value_id if state else None
                     ),
