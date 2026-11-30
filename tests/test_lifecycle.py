@@ -338,3 +338,24 @@ async def test_another_device_reusing_a_node_id_is_not_taken_for_the_paired_one(
         assert (await stored(again, device.physical_id)).last_error
     finally:
         await again.stop()
+
+
+async def test_after_a_factory_reset_the_controller_forgets_its_nodes_once(
+    controller: ZwaveController, platform: Platform, output: RecordingControllerOutput, network: MockNetwork
+):
+    # the stick keeps its node table and home ID: the Hub before the reset held the keys of its nodes
+    await controller.start()
+    await pair(controller, output, network)
+    await controller.stop()
+
+    reset = replace(platform, factory_reset=True)
+    again = ZwaveController(reset)
+    again.peripherals, again.output = controller.peripherals, controller.output
+    await again.start()
+    try:
+        assert await network.node_ids() == []  # on a new home ID
+        await pair(again, output, network, node=6)
+        again = await restart(again, reset)
+        assert await network.node_ids() == [6]  # restarts keep the network it started
+    finally:
+        await again.stop()

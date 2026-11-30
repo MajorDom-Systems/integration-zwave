@@ -83,6 +83,7 @@ class ZwaveController(AbstractController[ZwaveDevice, ZwaveParameter, Any, Zwave
     REPORT_OUTAGE_AFTER: ClassVar[float] = 15
     STABLE_CONNECTION: ClassVar[float] = STABLE_RUN
     READY_TIMEOUT: ClassVar[float] = 120  # a device's interview; a sleeping device finishes it when it wakes up
+    HARD_RESET_TIMEOUT: ClassVar[float] = 60  # the controller forgetting its network, and zwave-js starting on it again
     EXCLUSION_TIMEOUT: ClassVar[float] = 60  # for the user to put the device into exclusion mode
     IDENTIFY_BLINKS: ClassVar[int] = 5
     IDENTIFY_PERIOD: ClassVar[float] = 0.6
@@ -212,6 +213,9 @@ class ZwaveController(AbstractController[ZwaveDevice, ZwaveParameter, Any, Zwave
                 if listening.done():
                     listening.result()  # raises what made it stop
                     raise ConnectionError("the connection closed before the driver was ready")
+                if self.platform.forgets_network(self):
+                    await self._forget_network(client)
+                    continue
                 self._zwave_client = client
                 failing = "Z-Wave failed to start"  # the server answered: what fails now is the Hub's side
                 await self._attach()
@@ -243,6 +247,22 @@ class ZwaveController(AbstractController[ZwaveDevice, ZwaveParameter, Any, Zwave
                     listening.cancel()
             await asyncio.sleep(self.RECONNECT_DELAYS[min(attempt, len(self.RECONNECT_DELAYS) - 1)])
             attempt += 1
+
+    async def _forget_network(self, client: "_Client"):
+        """Hard reset the controller after a factory reset: it forgets its nodes and home ID, whose keys went with the
+        Hub's data. zwave-js restarts the driver on it: connected again, the network is the new one."""
+        log.info("[START] the Hub was factory reset: hard resetting the controller")
+        assert client.driver is not None, "connected: the server sent the driver"
+        ready = asyncio.Event()
+        unsubscribe = client.driver.on("driver ready", lambda _: ready.set())
+        try:
+            await client.driver.async_hard_reset()  # answered at once: the reset runs behind it
+            async with asyncio.timeout(self.HARD_RESET_TIMEOUT):
+                await ready.wait()
+        finally:
+            unsubscribe()
+        self.platform.network_forgotten(self)
+        await client.disconnect()
 
     async def _disconnect(self):
         client, self._zwave_client = self._zwave_client, None
