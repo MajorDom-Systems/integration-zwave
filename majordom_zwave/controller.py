@@ -10,8 +10,12 @@ from aiohttp import ClientSession
 from majordom_integration_sdk import (
     STABLE_RUN,
     AbstractController,
+    CommandRejectedError,
+    DeviceNotFoundError,
     DeviceUnreachableError,
     IntegrationError,
+    IntegrationUnavailableError,
+    InvalidCommandError,
     Need,
     NoSettings,
     Platform,
@@ -29,7 +33,17 @@ from zwave_js_server.const import (
     SecurityClass,
     SetValueStatus,
 )
-from zwave_js_server.exceptions import InvalidServerVersion
+from zwave_js_server.exceptions import (
+    FailedZWaveCommand,
+    InvalidNewValue,
+    InvalidServerVersion,
+    InvalidState,
+    NotConnected,
+    NotFoundError,
+    TransportError,
+    UnwriteableValue,
+    ValueTypeError,
+)
 from zwave_js_server.model.controller import Controller
 from zwave_js_server.model.controller.inclusion_and_provisioning import InclusionGrant
 from zwave_js_server.model.node import Node
@@ -50,6 +64,13 @@ PIN = re.compile(r"\d{5}")  # the S2 PIN: the first 5 digits of the DSK, printed
 DSK = re.compile(r"\d{5}(-\d{5}){7}")  # the full DSK
 SMART_START_QR = re.compile(r"9001\d+")  # a QR code's version digits: 00 is S2, 01 is SmartStart
 APPLIED = {SetValueStatus.SUCCESS, SetValueStatus.SUCCESS_UNSUPERVISED, SetValueStatus.WORKING}
+# The statuses of a set that never reached the device: the value or its place on the device doesn't exist
+UNSENDABLE = {
+    SetValueStatus.NO_DEVICE_SUPPORT,
+    SetValueStatus.ENDPOINT_NOT_FOUND,
+    SetValueStatus.NOT_IMPLEMENTED,
+    SetValueStatus.INVALID_VALUE,
+}
 # Security classes that need the device's PIN; granted only when the PIN (or DSK) was given
 AUTHENTICATED = {SecurityClass.S2_AUTHENTICATED, SecurityClass.S2_ACCESS_CONTROL}
 S2 = {SecurityClass.S2_UNAUTHENTICATED, *AUTHENTICATED}
@@ -58,7 +79,7 @@ S2 = {SecurityClass.S2_UNAUTHENTICATED, *AUTHENTICATED}
 class _Client(ZwaveClient):
     """zwave-js-server's client cancels every call still waiting when its connection drops. In the caller (the Hub's
     task, which nobody cancelled) that cancel would pass by every error handler, the Hub's too: it raises a
-    ConnectionError instead. A cancel of the caller itself stays one."""
+    IntegrationUnavailableError instead. A cancel of the caller itself stays one."""
 
     @override
     async def async_send_command(self, message: dict[str, Any], require_schema: int | None = None) -> dict:
@@ -67,7 +88,7 @@ class _Client(ZwaveClient):
         except asyncio.CancelledError:
             if (task := asyncio.current_task()) is not None and task.cancelling():
                 raise
-            raise ConnectionError("the connection to zwave-js-server was lost") from None
+            raise IntegrationUnavailableError("the connection to zwave-js-server was lost") from None
 
 
 class ZwaveController(AbstractController[ZwaveDevice, ZwaveParameter, Any, ZwaveDeviceState]):
@@ -547,29 +568,46 @@ class ZwaveController(AbstractController[ZwaveDevice, ZwaveParameter, Any, Zwave
         if node is None:
             reason = f"{parameter.name} could not be set: the device is not connected"
             await self._update_device(device.physical_id, last_error=reason)
-            raise ConnectionError(reason)
+            raise DeviceNotFoundError(reason)
         value = node.values.get(parameter.integration_data.value_id)
         if value is None:
-            raise ValueError(f"{parameter.name} is not a value of this device")
+            raise InvalidCommandError(f"{parameter.name} is not a value of this device")
         if not value.metadata.writeable:
-            raise ValueError(f"{parameter.name} is read-only")
+            raise InvalidCommandError(f"{parameter.name} is read-only")
+        try:
+            sent = mapper.to_device(value, command.value)
+        except (ValueError, OverflowError) as exc:
+            raise InvalidCommandError(f"{parameter.name} can't be set to {command.value!r}") from exc
 
         awake = node.status != NodeStatus.ASLEEP  # a sleeping device gets the command when it wakes up
         try:
-            result = await node.async_set_value(value, mapper.to_device(value, command.value), wait_for_result=awake)
-        except Exception as exc:
-            reason = f"{parameter.name} could not be set: {exc or type(exc).__name__}"
+            result = await node.async_set_value(value, sent, wait_for_result=awake)
+        except (IntegrationUnavailableError, NotConnected, InvalidState, TransportError) as exc:
+            reason = f"{parameter.name} could not be set: Z-Wave is not connected to zwave-js-server"
             await self._update_device(device.physical_id, last_error=reason)
-            raise ConnectionError(reason) from exc
+            raise IntegrationUnavailableError(reason) from exc
+        except FailedZWaveCommand as exc:  # the driver's other failures are our bugs: left to propagate
+            reason = f"{parameter.name} could not be set: Node {node.node_id} didn't answer ({exc})"
+            await self._update_device(device.physical_id, last_error=reason)
+            raise DeviceUnreachableError(reason) from exc
+        except NotFoundError as exc:
+            reason = f"{parameter.name} could not be set: {exc or 'it is not on the device'}"
+            await self._update_device(device.physical_id, last_error=reason)
+            raise DeviceNotFoundError(reason) from exc
+        except (UnwriteableValue, InvalidNewValue, ValueTypeError) as exc:
+            raise InvalidCommandError(f"{parameter.name} can't be set to {command.value!r}") from exc
         if awake and (result is None or result.status not in APPLIED):
-            reason = f"{parameter.name} could not be set: the device refused it ({result})"
+            status = result.status.name if result is not None else "NO_RESULT"
+            reason = f"{parameter.name} could not be set: the device refused it ({status})"
             await self._update_device(device.physical_id, last_error=reason)
-            raise RuntimeError(reason)
+            if result is not None and result.status in UNSENDABLE:
+                raise InvalidCommandError(reason)
+            raise CommandRejectedError(reason)
         # no echo: the device's report (or zwave-js's verification of it) comes back as "value updated"
         await self._update_device(device.physical_id, last_error=None)
         if awake and result is not None and result.status == SetValueStatus.SUCCESS_UNSUPERVISED:
             state = node.values.get(parameter.integration_data.state_value_id or value.value_id, value)
-            self._spawn(self._verify(node, value, state, mapper.to_device(value, command.value)))
+            self._spawn(self._verify(node, value, state, sent))
 
     async def _verify(self, node: Node, value: Value, state: Value, sent: Any):
         """After an unconfirmed set: sends it again over a renewed S2 session when the old one is dead, or reads the

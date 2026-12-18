@@ -3,6 +3,12 @@
 import asyncio
 
 import pytest
+from majordom_integration_sdk import (
+    CommandRejectedError,
+    DeviceUnreachableError,
+    IntegrationUnavailableError,
+    InvalidCommandError,
+)
 from majordom_integration_sdk.schemas.device import CredentialsType, ProvidedCredentials
 from majordom_integration_sdk.testing import RecordingControllerOutput
 
@@ -49,7 +55,7 @@ async def test_a_failed_command_is_surfaced_and_not_reported_as_applied(
     await network.silence(5)
     output.events.clear()
 
-    with pytest.raises(ConnectionError):
+    with pytest.raises(DeviceUnreachableError):
         await command(controller, device, switch, True)
 
     assert True not in values(output, switch.id)
@@ -69,7 +75,7 @@ async def test_a_command_cut_short_by_the_lost_server_fails_with_a_reason(
 
     await network.drop_server()
 
-    with pytest.raises(ConnectionError, match="could not be set: the connection to zwave-js-server was lost"):
+    with pytest.raises(IntegrationUnavailableError, match="could not be set: Z-Wave is not connected"):
         await sending
 
 
@@ -82,7 +88,7 @@ async def test_a_command_the_device_refuses_is_surfaced_and_not_reported_as_appl
     await network.reject(5)
     output.events.clear()
 
-    with pytest.raises(RuntimeError):
+    with pytest.raises(CommandRejectedError):
         await command(controller, device, switch, True)
 
     assert True not in values(output, switch.id)
@@ -96,7 +102,7 @@ async def test_a_successful_command_clears_the_last_error(
     device = await pair(controller, output, network)
     switch = param(device, SWITCH)
     await network.silence(5)
-    with pytest.raises(ConnectionError):
+    with pytest.raises(DeviceUnreachableError):
         await command(controller, device, switch, True)
 
     await network.revive(5)
@@ -111,7 +117,7 @@ async def test_a_read_only_parameter_cannot_be_commanded(
     await controller.start()
     device = await pair(controller, output, network, 5, "sensor")
 
-    with pytest.raises(ValueError):
+    with pytest.raises(InvalidCommandError):
         await command(controller, device, param(device, "49-0-Air temperature"), 30)
 
 
