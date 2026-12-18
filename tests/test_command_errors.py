@@ -1,7 +1,7 @@
 """What `send_command` raises for the Hub: the SDK's device error families, whatever zwave-js-server raised."""
 
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, cast
 from unittest.mock import AsyncMock
 from uuid import uuid4
 
@@ -24,6 +24,7 @@ from zwave_js_server.exceptions import (
     NotFoundError,
     UnwriteableValue,
 )
+from zwave_js_server.model.node import Node
 from zwave_js_server.model.value import SetValueResult
 
 from majordom_zwave import ZwaveController
@@ -52,7 +53,7 @@ def setup(
     )
     device = SimpleNamespace(id=uuid4(), physical_id=uuid4(), name="Dimmer")
     parameter = SimpleNamespace(id=uuid4(), name="Level", integration_data=SimpleNamespace(value_id=VALUE_ID))
-    controller._nodes[device.physical_id] = node  # noqa: SLF001
+    controller._nodes[device.physical_id] = cast(Node, node)  # noqa: SLF001
     return node, device, parameter
 
 
