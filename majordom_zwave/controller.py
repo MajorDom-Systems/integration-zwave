@@ -21,7 +21,7 @@ from majordom_integration_sdk import (
     Platform,
 )
 from majordom_integration_sdk.schemas import DeviceCommand, Discovery, ProvidedCredentials
-from majordom_integration_sdk.schemas.device import CredentialsType, NonEmptyStr
+from majordom_integration_sdk.schemas.device import CredentialsType, NonEmptyStr, ProductIdentity
 from majordom_integration_sdk.schemas.event import DeviceParameterChange
 from majordom_integration_sdk.schemas.parameter import ParameterRole, ParameterState
 from zwave_js_server.client import Client as ZwaveClient
@@ -428,6 +428,7 @@ class ZwaveController(AbstractController[ZwaveDevice, ZwaveParameter, Any, Zwave
             update={
                 "available": True,
                 "last_error": None,
+                "product": self._product(node),
                 "integration_data": ZwaveDeviceIntegrationData(
                     home_id=self._controller().home_id or 0,
                     node_id=node.node_id,
@@ -560,6 +561,7 @@ class ZwaveController(AbstractController[ZwaveDevice, ZwaveParameter, Any, Zwave
                 if any(p.id == main_id and p.can_be_main_parameter for p in parameters)
                 else None,
                 "available": True,
+                "product": self._product(node),  # devices paired before it was known get it too
             }
         )
 
@@ -681,6 +683,19 @@ class ZwaveController(AbstractController[ZwaveDevice, ZwaveParameter, Any, Zwave
         ids = (node.manufacturer_id, node.product_type, node.product_id)
         return ":".join(f"{i:04x}" for i in ids) if all(i is not None for i in ids) else None
 
+    @staticmethod
+    def _product(node: Node) -> ProductIdentity | None:
+        """The ids the Z-Wave Alliance catalogue knows a product by: manufacturer, then product type and id."""
+        if node.manufacturer_id is None:  # not interviewed yet
+            return None
+        return ProductIdentity(
+            namespace="zwave",
+            vendor_id=f"0x{node.manufacturer_id:04x}",
+            product_id=f"0x{node.product_type or 0:04x}:0x{node.product_id or 0:04x}",
+            model=node.device_config.label or None,
+            manufacturer=node.device_config.manufacturer or None,
+        )
+
     async def _update_device(self, physical_id: UUID, **changes: Any):
         async with self.platform.device_repository(self) as repo:
             device = await repo.get(physical_id=physical_id, as_=ZwaveDevice)
@@ -705,7 +720,7 @@ class ZwaveController(AbstractController[ZwaveDevice, ZwaveParameter, Any, Zwave
             expected_credentials_options=[CredentialsType.none],
             expiration=None,
             transport=NonEmptyStr("ZWAVE"),
-            device_manufacturer=None,
+            device_manufacturer=node.device_config.manufacturer or None,
             device_name=NonEmptyStr(node.name or node.device_config.description or f"Z-Wave node {node.node_id}"),
             device_category=None,
             device_icon=None,
@@ -714,6 +729,7 @@ class ZwaveController(AbstractController[ZwaveDevice, ZwaveParameter, Any, Zwave
                 if low_security
                 else None
             ),
+            product=self._product(node),
         )
         self._discoveries[physical_id] = discovery
         log.debug(f"[DISCOVERY] node_id={node.node_id} discovery_id={physical_id}")

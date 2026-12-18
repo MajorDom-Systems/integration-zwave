@@ -433,3 +433,17 @@ async def test_a_device_that_missed_its_identity_is_interviewed_again(
 
     assert device.integration_data is not None
     assert device.integration_data.fingerprint  # known: its device file applies, and a reused node id is told apart
+
+
+async def test_a_paired_device_tells_its_product(
+    controller: ZwaveController, output: RecordingControllerOutput, network: MockNetwork
+):
+    await controller.start()
+    device = await pair(controller, output, network)
+
+    assert device.product is not None
+    assert (device.product.namespace, device.product.vendor_id, device.product.product_id) == (
+        "zwave",
+        "0xfff0",
+        "0x0001:0x0001",
+    )
