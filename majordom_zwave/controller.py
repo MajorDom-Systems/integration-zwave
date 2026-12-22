@@ -396,6 +396,17 @@ class ZwaveController(AbstractController[ZwaveDevice, ZwaveParameter, Any, Zwave
             self._closing_window.cancel()
         self._closing_window = self._spawn(self._close_pairing_window(duration_sec))
 
+    async def stop_pairing_window(self):
+        if not self._is_including:
+            return  # none open, or a SmartStart one: its device stays provisioned and joins when powered on
+        if not await self._controller().async_stop_inclusion():
+            # zwave-js finishes a device it found: its S2 bootstrapping still needs the window's credentials, kept
+            # until the window's time ends
+            return
+        if self._closing_window is not None:
+            self._closing_window.cancel()
+        await self._pairing_window_closed()
+
     async def pair_device(
         self, discovery: Discovery, draft: ZwaveDeviceState, credentials: ProvidedCredentials | None
     ) -> ZwaveDeviceState:
@@ -721,11 +732,14 @@ class ZwaveController(AbstractController[ZwaveDevice, ZwaveParameter, Any, Zwave
 
     async def _close_pairing_window(self, duration_sec: int):
         await asyncio.sleep(duration_sec)
+        await self._controller().async_stop_inclusion()
+        await self._pairing_window_closed()
+
+    async def _pairing_window_closed(self):
         self._credentials = None
-        controller = self._controller()
-        await controller.async_stop_inclusion()
         self._is_including = False
         log.debug("[PAIRING] inclusion window closed")
+        controller = self._controller()
 
         # Joined but never paired: a node that failed is removed (it can't be paired anymore); a live one stays a
         # discovery: it is a real Z-Wave node, and the user must still be able to pair or remove it
