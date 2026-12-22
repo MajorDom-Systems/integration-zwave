@@ -343,6 +343,41 @@ async def test_stopping_closes_the_pairing_window(controller: ZwaveController, n
     assert controller._controller().inclusion_state == InclusionState.IDLE
 
 
+async def test_the_pairing_window_closes_early(controller: ZwaveController, network: MockNetwork):
+    # the user stopped the search: the next device to join must not be included
+    await controller.start()
+    await controller.start_pairing_window(120)
+
+    await controller.stop_pairing_window()
+
+    assert controller._credentials is None
+    await wait_until(
+        lambda: controller._controller().inclusion_state == InclusionState.IDLE, 5, "the inclusion to stop"
+    )
+    assert controller._closing_window is not None and controller._closing_window.cancelled()
+
+
+async def test_a_device_bootstrapping_when_the_window_closes_early_still_includes_securely(
+    controller: ZwaveController,
+    output: RecordingControllerOutput,
+    network: MockNetwork,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """zwave-js doesn't stop an inclusion once a device was found: its S2 bootstrapping still needs the PIN."""
+    await controller.start()
+    grant = ZwaveController._grant
+
+    async def stopped_first(self: ZwaveController, requested: Any):
+        await self.stop_pairing_window()  # Stop pressed while the device bootstraps
+        await grant(self, requested)
+
+    monkeypatch.setattr(ZwaveController, "_grant", stopped_first)
+    pin = lambda label: ProvidedCredentials(type=CredentialsType.code, value=label["pin"])  # noqa: E731
+    device = await pair(controller, output, network, 5, "secure", credentials=pin)
+
+    param(device, BINARY_SWITCH)  # only supported securely: present only if S2 bootstrapping succeeded
+
+
 async def test_the_s2_pin_entered_with_the_pairing_window_includes_securely(
     controller: ZwaveController, output: RecordingControllerOutput, network: MockNetwork
 ):
