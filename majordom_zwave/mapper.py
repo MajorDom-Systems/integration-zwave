@@ -371,13 +371,14 @@ def category(node: Node) -> DeviceCategory | None:
     if device_class := node.device_class:
         generic, specific = device_class.generic.key, device_class.specific.key
         found.append(CATEGORIES_BY_SPECIFIC_CLASS.get((generic, specific)) or CATEGORIES.get(generic))
-    for endpoint in node.endpoints.values():
-        found += [CATEGORIES_BY_COMMAND_CLASS.get(cc.id) for cc in endpoint.command_classes]
+    command_classes = [cc.id for endpoint in node.endpoints.values() for cc in endpoint.command_classes]
+    found += [CATEGORIES_BY_COMMAND_CLASS.get(id) for id in command_classes]
     for value in node.values.values():
         if value.command_class == CommandClass.NOTIFICATION:
             for variable in (str(value.property_key), None):
                 found.append(CATEGORIES_BY_NOTIFICATION.get((str(value.property_), variable)))
-    return DeviceCategory.main_of(category for category in found if category)
+    category = DeviceCategory.main_of(category for category in found if category)
+    return None if category == DeviceCategory.other and CommandClass.SWITCH_BINARY in command_classes else category
 
 
 def main_value(node: Node) -> tuple[Value, Any] | None:

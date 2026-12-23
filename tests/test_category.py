@@ -22,6 +22,12 @@ def node(generic: int, specific: int = 0, *command_classes: int) -> Node:
     return cast(Node, fake)
 
 
+def reporting(offered: Node, notification: str, variable: str) -> Node:
+    value: Any = SimpleNamespace(command_class=CommandClass.NOTIFICATION, property_=notification, property_key=variable)
+    offered.values["notification"] = value
+    return offered
+
+
 @pytest.mark.parametrize(
     "offered, category",
     [
@@ -29,7 +35,13 @@ def node(generic: int, specific: int = 0, *command_classes: int) -> Node:
         (node(0x40, 0x07), "security"),  # a garage door
         (node(0x10, 0x01, CommandClass.SWITCH_BINARY, CommandClass.DOOR_LOCK), "security"),  # by its command class only
         (node(0x40, 0x03, 0x83), "security"),  # with one the library doesn't know: User Credential
-        (node(0x10, 0x01), "other"),
+        (node(0x18, 0x01), "other"),
+        (node(0x10, 0x01), None),  # a plug or a relay: what it drives may be a garage door
+        (node(0x13, 0x01), None),
+        (node(0x18, 0x01, CommandClass.SWITCH_BINARY), None),  # a wall controller with a relay
+        (node(0x10, 0x01, CommandClass.SWITCH_COLOR), "light"),
+        (reporting(node(0x10, 0x01), "Heat Alarm", "Heat sensor status"), None),  # its own overheating
+        (reporting(node(0x10, 0x01), "Water Alarm", "Sensor status"), "leak_protection"),
         (node(0x10, 0x05), "security"),  # a siren
         (node(0x10, 0x06), "leak_protection"),
         (node(0x11, 0x01), "light"),
@@ -52,7 +64,7 @@ def test_a_node_s_classes_tell_its_category(offered: Node, category: str | None)
         ("door_lock", "security"),
         ("barrier_operator", "security"),
         ("notification", "leak_protection"),
-        ("switch", "other"),
+        ("switch", None),
     ],
 )
 async def test_an_interviewed_node_is_offered_under_its_category(
@@ -60,7 +72,7 @@ async def test_an_interviewed_node_is_offered_under_its_category(
     output: RecordingControllerOutput,
     make_network: MakeNetwork,
     kind: str,
-    category: str,
+    category: str | None,
 ):
     await make_network([{"node": 5, "kind": kind}])
     await controller.start()

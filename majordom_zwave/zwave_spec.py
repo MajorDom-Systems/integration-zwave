@@ -15,7 +15,8 @@ from majordom_integration_sdk.schemas.parameter import ParameterUnit
 from zwave_js_server.const import CommandClass
 
 # A device class's category: by its generic class, and by (generic, specific) where the specific one says otherwise.
-# Not here: notification, binary and alarm sensors, whose class doesn't tell what they detect
+# Not here: notification, binary and alarm sensors, whose class doesn't tell what they detect; binary and toggle
+# switches, since what they drive may be a garage door: with no category the app tells it by the name
 CATEGORIES: dict[int, DeviceCategory] = {
     0x01: DeviceCategory.other,  # remote controller
     0x02: DeviceCategory.other,  # static controller
@@ -26,10 +27,8 @@ CATEGORIES: dict[int, DeviceCategory] = {
     0x08: DeviceCategory.climate,  # thermostat
     0x09: DeviceCategory.security,  # window covering
     0x0F: DeviceCategory.other,  # repeater
-    0x10: DeviceCategory.other,  # binary switch
     0x11: DeviceCategory.light,  # multilevel switch
     0x12: DeviceCategory.other,  # remote switch
-    0x13: DeviceCategory.other,  # toggle switch
     0x15: DeviceCategory.other,  # Z/IP node
     0x16: DeviceCategory.climate,  # ventilation
     0x17: DeviceCategory.security,  # security panel
@@ -73,11 +72,10 @@ CATEGORIES_BY_COMMAND_CLASS: dict[int, DeviceCategory] = {
 }
 
 # What the Notification CC's variables tell, by (type, variable), None any. Not here: "Home Security" alone, which any
-# device reports its opened cover with
+# device reports its opened cover with, and "Heat Alarm", which a relay reports its own overheating with
 CATEGORIES_BY_NOTIFICATION: dict[tuple[str, str | None], DeviceCategory] = {
     ("Smoke Alarm", None): DeviceCategory.fire_protection,
     ("CO Alarm", None): DeviceCategory.fire_protection,
-    ("Heat Alarm", None): DeviceCategory.fire_protection,
     ("Gas Alarm", None): DeviceCategory.fire_protection,
     ("Water Alarm", None): DeviceCategory.leak_protection,
     ("Access Control", None): DeviceCategory.security,
