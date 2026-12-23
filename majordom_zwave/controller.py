@@ -707,7 +707,7 @@ class ZwaveController(AbstractController[ZwaveDevice, ZwaveParameter, Any, Zwave
             transport=NonEmptyStr("ZWAVE"),
             device_manufacturer=None,
             device_name=NonEmptyStr(node.name or node.device_config.description or f"Z-Wave node {node.node_id}"),
-            device_category=None,
+            device_category=mapper.category(node),
             device_icon=None,
             last_error=(
                 "Joined without S2 authentication: open the pairing window with the device's PIN to include it securely"

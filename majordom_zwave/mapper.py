@@ -12,6 +12,7 @@ from collections import Counter
 from dataclasses import dataclass
 from typing import Any
 
+from majordom_integration_sdk.schemas.device import DeviceCategory
 from majordom_integration_sdk.schemas.parameter import (
     ParameterDataType,
     ParameterRole,
@@ -32,6 +33,10 @@ from zwave_js_server.model.notification import (
 from zwave_js_server.model.value import AllowedRangeValue, Value, ValueType
 
 from .zwave_spec import (
+    CATEGORIES,
+    CATEGORIES_BY_COMMAND_CLASS,
+    CATEGORIES_BY_NOTIFICATION,
+    CATEGORIES_BY_SPECIFIC_CLASS,
     CONVERTED_UNITS,
     DECIMAL_COMMAND_CLASSES,
     DIAGNOSTIC_COMMAND_CLASSES,
@@ -358,6 +363,21 @@ def to_device(value: Value, hub: Any) -> Any:
         _, factor, offset = converted
         return round((hub - offset) / factor, 6)
     return hub
+
+
+def category(node: Node) -> DeviceCategory | None:
+    """What the node says it is so far: its notifications are known once it is interviewed."""
+    found: list[DeviceCategory | None] = []
+    if device_class := node.device_class:
+        generic, specific = device_class.generic.key, device_class.specific.key
+        found.append(CATEGORIES_BY_SPECIFIC_CLASS.get((generic, specific)) or CATEGORIES.get(generic))
+    for endpoint in node.endpoints.values():
+        found += [CATEGORIES_BY_COMMAND_CLASS.get(cc.id) for cc in endpoint.command_classes]
+    for value in node.values.values():
+        if value.command_class == CommandClass.NOTIFICATION:
+            for variable in (str(value.property_key), None):
+                found.append(CATEGORIES_BY_NOTIFICATION.get((str(value.property_), variable)))
+    return DeviceCategory.main_of(category for category in found if category)
 
 
 def main_value(node: Node) -> tuple[Value, Any] | None:

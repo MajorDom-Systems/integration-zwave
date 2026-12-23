@@ -10,8 +10,79 @@ Pure data only — the functions that use these tables live in mapper.py.
 
 from dataclasses import dataclass
 
+from majordom_integration_sdk.schemas.device import DeviceCategory
 from majordom_integration_sdk.schemas.parameter import ParameterUnit
 from zwave_js_server.const import CommandClass
+
+# A device class's category: by its generic class, and by (generic, specific) where the specific one says otherwise.
+# Not here: notification, binary and alarm sensors, whose class doesn't tell what they detect
+CATEGORIES: dict[int, DeviceCategory] = {
+    0x01: DeviceCategory.other,  # remote controller
+    0x02: DeviceCategory.other,  # static controller
+    0x03: DeviceCategory.multimedia,  # AV control point
+    0x04: DeviceCategory.other,  # display
+    0x05: DeviceCategory.other,  # network extender
+    0x06: DeviceCategory.other,  # appliance
+    0x08: DeviceCategory.climate,  # thermostat
+    0x09: DeviceCategory.security,  # window covering
+    0x0F: DeviceCategory.other,  # repeater
+    0x10: DeviceCategory.other,  # binary switch
+    0x11: DeviceCategory.light,  # multilevel switch
+    0x12: DeviceCategory.other,  # remote switch
+    0x13: DeviceCategory.other,  # toggle switch
+    0x15: DeviceCategory.other,  # Z/IP node
+    0x16: DeviceCategory.climate,  # ventilation
+    0x17: DeviceCategory.security,  # security panel
+    0x18: DeviceCategory.other,  # wall controller
+    0x21: DeviceCategory.sensors,  # multilevel sensor
+    0x30: DeviceCategory.sensors,  # pulse meter
+    0x31: DeviceCategory.sensors,  # meter
+    0x40: DeviceCategory.security,  # entry control
+}
+CATEGORIES_BY_SPECIFIC_CLASS: dict[tuple[int, int], DeviceCategory] = {
+    (0x02, 0x04): DeviceCategory.multimedia,  # set top box
+    (0x02, 0x06): DeviceCategory.multimedia,  # TV
+    (0x10, 0x02): DeviceCategory.light,  # tunable color switch
+    (0x10, 0x05): DeviceCategory.security,  # siren
+    (0x10, 0x06): DeviceCategory.leak_protection,  # valve
+    (0x10, 0x07): DeviceCategory.leak_protection,  # irrigation control
+    (0x11, 0x03): DeviceCategory.security,  # multiposition motor: blinds, gates
+    (0x11, 0x05): DeviceCategory.security,  # motor control class A
+    (0x11, 0x06): DeviceCategory.security,  # motor control class B
+    (0x11, 0x07): DeviceCategory.security,  # motor control class C
+    (0x11, 0x08): DeviceCategory.climate,  # fan switch
+    (0xA1, 0x06): DeviceCategory.fire_protection,  # smoke sensor
+    (0xA1, 0x07): DeviceCategory.fire_protection,  # smoke sensor
+    (0xA1, 0x08): DeviceCategory.fire_protection,  # smoke sensor
+    (0xA1, 0x09): DeviceCategory.fire_protection,  # smoke sensor
+    (0xA1, 0x0A): DeviceCategory.fire_protection,  # smoke sensor
+}
+
+CATEGORIES_BY_COMMAND_CLASS: dict[int, DeviceCategory] = {
+    CommandClass.DOOR_LOCK: DeviceCategory.security,
+    CommandClass.LOCK: DeviceCategory.security,
+    CommandClass.BARRIER_OPERATOR: DeviceCategory.security,
+    CommandClass.WINDOW_COVERING: DeviceCategory.security,
+    CommandClass.SWITCH_COLOR: DeviceCategory.light,
+    CommandClass.THERMOSTAT_MODE: DeviceCategory.climate,
+    CommandClass.THERMOSTAT_SETPOINT: DeviceCategory.climate,
+    CommandClass.THERMOSTAT_FAN_MODE: DeviceCategory.climate,
+    CommandClass.HUMIDITY_CONTROL_MODE: DeviceCategory.climate,
+    CommandClass.HUMIDITY_CONTROL_SETPOINT: DeviceCategory.climate,
+    CommandClass.IRRIGATION: DeviceCategory.leak_protection,
+}
+
+# What the Notification CC's variables tell, by (type, variable), None any. Not here: "Home Security" alone, which any
+# device reports its opened cover with
+CATEGORIES_BY_NOTIFICATION: dict[tuple[str, str | None], DeviceCategory] = {
+    ("Smoke Alarm", None): DeviceCategory.fire_protection,
+    ("CO Alarm", None): DeviceCategory.fire_protection,
+    ("Heat Alarm", None): DeviceCategory.fire_protection,
+    ("Gas Alarm", None): DeviceCategory.fire_protection,
+    ("Water Alarm", None): DeviceCategory.leak_protection,
+    ("Access Control", None): DeviceCategory.security,
+    ("Home Security", "Motion sensor status"): DeviceCategory.sensors,
+}
 
 # Protocol/network plumbing: never shown to the user, regardless of read/write access.
 # (association & multi channel wiring, security/transport encapsulation, inclusion, S2, etc.)
