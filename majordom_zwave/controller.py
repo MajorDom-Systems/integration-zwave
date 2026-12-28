@@ -107,8 +107,7 @@ class ZwaveController(AbstractController[ZwaveDevice, ZwaveParameter, Any, Zwave
     READY_TIMEOUT: ClassVar[float] = 120  # a device's interview; a sleeping device finishes it when it wakes up
     HARD_RESET_TIMEOUT: ClassVar[float] = 60  # the controller forgetting its network, and zwave-js starting on it again
     EXCLUSION_TIMEOUT: ClassVar[float] = 60  # for the user to put the device into exclusion mode
-    IDENTIFY_BLINKS: ClassVar[int] = 5
-    IDENTIFY_PERIOD: ClassVar[float] = 0.6
+    IDENTIFY_PERIOD: ClassVar[float] = 0.6  # half a blink
     # After an unsupervised set (delivered, not confirmed), zwave-js re-reads some values ~5 s later; past this delay
     # the value is read back here when it has not changed, so the Hub learns what the device actually did
     VERIFY_DELAY: ClassVar[float] = 6
@@ -396,6 +395,17 @@ class ZwaveController(AbstractController[ZwaveDevice, ZwaveParameter, Any, Zwave
             self._closing_window.cancel()
         self._closing_window = self._spawn(self._close_pairing_window(duration_sec))
 
+    async def stop_pairing_window(self):
+        if not self._is_including:
+            return  # none open, or a SmartStart one: its device stays provisioned and joins when powered on
+        if not await self._controller().async_stop_inclusion():
+            # zwave-js finishes a device it found: its S2 bootstrapping still needs the window's credentials, kept
+            # until the window's time ends
+            return
+        if self._closing_window is not None:
+            self._closing_window.cancel()
+        await self._pairing_window_closed()
+
     async def pair_device(
         self, discovery: Discovery, draft: ZwaveDeviceState, credentials: ProvidedCredentials | None
     ) -> ZwaveDeviceState:
@@ -488,7 +498,8 @@ class ZwaveController(AbstractController[ZwaveDevice, ZwaveParameter, Any, Zwave
         if failed:  # it still believes it is included: it must be excluded or reset before it joins again
             raise DeviceUnreachableError(f"Node {node.node_id} is unreachable to exclude")
 
-    async def identify(self, device: ZwaveDevice):
+    async def identify(self, device: ZwaveDevice, seconds: int = 5):
+        """A device with its own identify pattern plays that, however long it takes; a light blinks for `seconds`."""
         node = self._require_node(device)
         indicator = next(  # Indicator CC v3 "identify": the device's own identify pattern, cross-vendor
             (
@@ -502,12 +513,13 @@ class ZwaveController(AbstractController[ZwaveDevice, ZwaveParameter, Any, Zwave
             await node.async_set_value(indicator, True)
             log.debug(f"[IDENTIFY] node_id={node.node_id} via Indicator CC")
             return
-        if any(v.command_class == CommandClass.SWITCH_COLOR for v in node.values.values()):
-            await self._blink(node)  # a light: blinking it is harmless, unlike toggling a relay's load
+        is_light = any(v.command_class == CommandClass.SWITCH_COLOR for v in node.values.values())
+        if is_light and await self._blink(node, seconds):  # blinking it is harmless, unlike toggling a relay's load
             return
-        log.info(f"[IDENTIFY] node_id={node.node_id} has no identify indicator and is not a light: nothing to show")
+        raise InvalidCommandError(f"{device.name or 'This device'} can't identify itself")
 
-    async def _blink(self, node: Node):
+    async def _blink(self, node: Node, seconds: int) -> bool:
+        """False for a light without a level to blink with."""
         level = next(
             (
                 v
@@ -517,15 +529,16 @@ class ZwaveController(AbstractController[ZwaveDevice, ZwaveParameter, Any, Zwave
             None,
         )
         if level is None:
-            return
+            return False
         current = node.values.get(level.value_id.replace("targetValue", "currentValue"))
         restore = current.value if current is not None and isinstance(current.value, int) else 0
-        for _ in range(self.IDENTIFY_BLINKS):
+        for _ in range(max(1, round(seconds / (2 * self.IDENTIFY_PERIOD)))):
             await node.async_set_value(level, 99 if restore == 0 else 0)
             await asyncio.sleep(self.IDENTIFY_PERIOD)
             await node.async_set_value(level, restore)
             await asyncio.sleep(self.IDENTIFY_PERIOD)
         log.debug(f"[IDENTIFY] node_id={node.node_id} blinked")
+        return True
 
     async def fetch(self, device: ZwaveDevice) -> ZwaveDeviceState | None:
         node = self._nodes.get(device.physical_id) or self._adoptable(device)
@@ -722,7 +735,7 @@ class ZwaveController(AbstractController[ZwaveDevice, ZwaveParameter, Any, Zwave
             transport=NonEmptyStr("ZWAVE"),
             device_manufacturer=node.device_config.manufacturer or None,
             device_name=NonEmptyStr(node.name or node.device_config.description or f"Z-Wave node {node.node_id}"),
-            device_category=None,
+            device_category=mapper.category(node),
             device_icon=None,
             last_error=(
                 "Joined without S2 authentication: open the pairing window with the device's PIN to include it securely"
@@ -737,11 +750,14 @@ class ZwaveController(AbstractController[ZwaveDevice, ZwaveParameter, Any, Zwave
 
     async def _close_pairing_window(self, duration_sec: int):
         await asyncio.sleep(duration_sec)
+        await self._controller().async_stop_inclusion()
+        await self._pairing_window_closed()
+
+    async def _pairing_window_closed(self):
         self._credentials = None
-        controller = self._controller()
-        await controller.async_stop_inclusion()
         self._is_including = False
         log.debug("[PAIRING] inclusion window closed")
+        controller = self._controller()
 
         # Joined but never paired: a node that failed is removed (it can't be paired anymore); a live one stays a
         # discovery: it is a real Z-Wave node, and the user must still be able to pair or remove it
