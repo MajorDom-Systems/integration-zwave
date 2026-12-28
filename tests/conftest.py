@@ -27,8 +27,6 @@ def fast(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(ZwaveController, "RECONNECT_DELAYS", (0.2, 0.5))
     monkeypatch.setattr(ZwaveController, "EXCLUSION_TIMEOUT", 2.0)
     monkeypatch.setattr(ZwaveController, "READY_TIMEOUT", 3.0)
-    monkeypatch.setattr(ZwaveController, "IDENTIFY_BLINKS", 2)
-    monkeypatch.setattr(ZwaveController, "IDENTIFY_PERIOD", 0.05)
 
 
 @pytest.fixture
