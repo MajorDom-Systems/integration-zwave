@@ -63,6 +63,19 @@ async def test_provisioning_outlives_the_pairing_window(
     await wait_until(lambda: output.received_discoveries, 20, "the device to join")
 
 
+async def test_provisioning_outlives_a_window_closed_early(
+    controller: ZwaveController, output: RecordingControllerOutput, network: MockNetwork
+):
+    await controller.start()
+    label = await provision(controller, network)
+
+    await controller.stop_pairing_window()
+
+    assert label["dsk"] in await provisioned(network)
+    await network.power_on(5)
+    await wait_until(lambda: output.received_discoveries, 20, "the device to join")
+
+
 async def test_unpairing_a_smart_start_device_removes_its_provisioning(
     controller: ZwaveController, output: RecordingControllerOutput, network: MockNetwork
 ):
