@@ -501,12 +501,13 @@ class ZwaveController(AbstractController[ZwaveDevice, ZwaveParameter, Any, Zwave
             await node.async_set_value(indicator, True)
             log.debug(f"[IDENTIFY] node_id={node.node_id} via Indicator CC")
             return
-        if any(v.command_class == CommandClass.SWITCH_COLOR for v in node.values.values()):
-            await self._blink(node)  # a light: blinking it is harmless, unlike toggling a relay's load
+        is_light = any(v.command_class == CommandClass.SWITCH_COLOR for v in node.values.values())
+        if is_light and await self._blink(node):  # blinking it is harmless, unlike toggling a relay's load
             return
-        log.info(f"[IDENTIFY] node_id={node.node_id} has no identify indicator and is not a light: nothing to show")
+        raise InvalidCommandError(f"{device.name or 'This device'} can't identify itself")
 
-    async def _blink(self, node: Node):
+    async def _blink(self, node: Node) -> bool:
+        """False for a light without a level to blink with."""
         level = next(
             (
                 v
@@ -516,7 +517,7 @@ class ZwaveController(AbstractController[ZwaveDevice, ZwaveParameter, Any, Zwave
             None,
         )
         if level is None:
-            return
+            return False
         current = node.values.get(level.value_id.replace("targetValue", "currentValue"))
         restore = current.value if current is not None and isinstance(current.value, int) else 0
         for _ in range(self.IDENTIFY_BLINKS):
@@ -525,6 +526,7 @@ class ZwaveController(AbstractController[ZwaveDevice, ZwaveParameter, Any, Zwave
             await node.async_set_value(level, restore)
             await asyncio.sleep(self.IDENTIFY_PERIOD)
         log.debug(f"[IDENTIFY] node_id={node.node_id} blinked")
+        return True
 
     async def fetch(self, device: ZwaveDevice) -> ZwaveDeviceState | None:
         node = self._nodes.get(device.physical_id) or self._adoptable(device)
