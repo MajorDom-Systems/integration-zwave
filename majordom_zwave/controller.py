@@ -57,6 +57,7 @@ from .model import (
     ZwaveParameter,
     ZwaveParameterIntegrationData,
 )
+from .pictures import Pictures
 
 log = logging.getLogger(__name__)
 
@@ -167,6 +168,7 @@ class ZwaveController(AbstractController[ZwaveDevice, ZwaveParameter, Any, Zwave
     async def start(self):
         """Connects to zwave-js-server, and raises when it can't; a connection lost later is reconnected."""
         self._session = ClientSession()
+        self._pictures = Pictures(self.platform.documents_folder(self) / "pictures.json")
         self._first_connection.clear()
         url = self.peripherals.endpoint("zwave").url
         supervisor = self._supervisor = asyncio.create_task(self._run(url, self._session))
@@ -438,7 +440,7 @@ class ZwaveController(AbstractController[ZwaveDevice, ZwaveParameter, Any, Zwave
             update={
                 "available": True,
                 "last_error": None,
-                "product": self._product(node),
+                "product": self._pictured_product(node),
                 "integration_data": ZwaveDeviceIntegrationData(
                     home_id=self._controller().home_id or 0,
                     node_id=node.node_id,
@@ -574,7 +576,7 @@ class ZwaveController(AbstractController[ZwaveDevice, ZwaveParameter, Any, Zwave
                 if any(p.id == main_id and p.can_be_main_parameter for p in parameters)
                 else None,
                 "available": True,
-                "product": self._product(node),  # devices paired before it was known get it too
+                "product": self._pictured_product(node),  # devices paired before it was known get it too
             }
         )
 
@@ -709,6 +711,23 @@ class ZwaveController(AbstractController[ZwaveDevice, ZwaveParameter, Any, Zwave
             manufacturer=node.device_config.manufacturer or None,
         )
 
+    def _pictured_product(self, node: Node) -> ProductIdentity | None:
+        """As far as its picture is known by now: nothing waits for a lookup, what it finds is told once it is there."""
+        if (product := self._product(node)) is None:
+            return None
+        if self._pictures.is_due(product):
+            self._spawn(self._look_up_picture(product))
+        return self._pictures.add_to(product)
+
+    async def _look_up_picture(self, product: ProductIdentity):
+        await self._pictures.look_up(product)
+        for physical_id in list(self._discoveries):
+            await self._update_discovery(physical_id, self._joined[physical_id])
+        async with self.platform.device_repository(self) as repo:
+            for device in await repo.get_all(as_=ZwaveDevice):
+                if device.product and (pictured := self._pictures.add_to(device.product)) != device.product:
+                    await repo.save(device.model_copy(update={"product": pictured}))
+
     async def _update_device(self, physical_id: UUID, **changes: Any):
         async with self.platform.device_repository(self) as repo:
             device = await repo.get(physical_id=physical_id, as_=ZwaveDevice)
@@ -733,20 +752,34 @@ class ZwaveController(AbstractController[ZwaveDevice, ZwaveParameter, Any, Zwave
             expected_credentials_options=[CredentialsType.none],
             expiration=None,
             transport=NonEmptyStr("ZWAVE"),
-            device_manufacturer=node.device_config.manufacturer or None,
-            device_name=NonEmptyStr(node.name or node.device_config.description or f"Z-Wave node {node.node_id}"),
-            device_category=mapper.category(node),
+            **self._identity(node),
             device_icon=None,
             last_error=(
                 "Joined without S2 authentication: open the pairing window with the device's PIN to include it securely"
                 if low_security
                 else None
             ),
-            product=self._product(node),
         )
         self._discoveries[physical_id] = discovery
         log.debug(f"[DISCOVERY] node_id={node.node_id} discovery_id={physical_id}")
+        if discovery.product is None:  # just joined: its interview tells what it is
+            self._track(node.on("ready", lambda _: self._spawn(self._update_discovery(physical_id, node))))
         await self.output.controller_did_receive_discovery(self, discovery)
+
+    def _identity(self, node: Node) -> dict[str, Any]:
+        return {
+            "device_manufacturer": node.device_config.manufacturer or None,
+            "device_name": NonEmptyStr(node.name or node.device_config.description or f"Z-Wave node {node.node_id}"),
+            "device_category": mapper.category(node),
+            "product": self._pictured_product(node),
+        }
+
+    async def _update_discovery(self, physical_id: UUID, node: Node):
+        if (known := self._discoveries.get(physical_id)) is None:
+            return  # paired or gone meanwhile
+        if (updated := known.model_copy(update=self._identity(node))) != known:
+            self._discoveries[physical_id] = updated
+            await self.output.controller_did_update_discovery(self, updated)
 
     async def _close_pairing_window(self, duration_sec: int):
         await asyncio.sleep(duration_sec)
