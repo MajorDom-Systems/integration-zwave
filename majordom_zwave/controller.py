@@ -107,8 +107,7 @@ class ZwaveController(AbstractController[ZwaveDevice, ZwaveParameter, Any, Zwave
     READY_TIMEOUT: ClassVar[float] = 120  # a device's interview; a sleeping device finishes it when it wakes up
     HARD_RESET_TIMEOUT: ClassVar[float] = 60  # the controller forgetting its network, and zwave-js starting on it again
     EXCLUSION_TIMEOUT: ClassVar[float] = 60  # for the user to put the device into exclusion mode
-    IDENTIFY_BLINKS: ClassVar[int] = 5
-    IDENTIFY_PERIOD: ClassVar[float] = 0.6
+    IDENTIFY_PERIOD: ClassVar[float] = 0.6  # half a blink
     # After an unsupervised set (delivered, not confirmed), zwave-js re-reads some values ~5 s later; past this delay
     # the value is read back here when it has not changed, so the Hub learns what the device actually did
     VERIFY_DELAY: ClassVar[float] = 6
@@ -487,7 +486,8 @@ class ZwaveController(AbstractController[ZwaveDevice, ZwaveParameter, Any, Zwave
         if failed:  # it still believes it is included: it must be excluded or reset before it joins again
             raise DeviceUnreachableError(f"Node {node.node_id} is unreachable to exclude")
 
-    async def identify(self, device: ZwaveDevice):
+    async def identify(self, device: ZwaveDevice, seconds: int = 5):
+        """A device with its own identify pattern plays that, however long it takes; a light blinks for `seconds`."""
         node = self._require_node(device)
         indicator = next(  # Indicator CC v3 "identify": the device's own identify pattern, cross-vendor
             (
@@ -502,11 +502,11 @@ class ZwaveController(AbstractController[ZwaveDevice, ZwaveParameter, Any, Zwave
             log.debug(f"[IDENTIFY] node_id={node.node_id} via Indicator CC")
             return
         is_light = any(v.command_class == CommandClass.SWITCH_COLOR for v in node.values.values())
-        if is_light and await self._blink(node):  # blinking it is harmless, unlike toggling a relay's load
+        if is_light and await self._blink(node, seconds):  # blinking it is harmless, unlike toggling a relay's load
             return
         raise InvalidCommandError(f"{device.name or 'This device'} can't identify itself")
 
-    async def _blink(self, node: Node) -> bool:
+    async def _blink(self, node: Node, seconds: int) -> bool:
         """False for a light without a level to blink with."""
         level = next(
             (
@@ -520,7 +520,7 @@ class ZwaveController(AbstractController[ZwaveDevice, ZwaveParameter, Any, Zwave
             return False
         current = node.values.get(level.value_id.replace("targetValue", "currentValue"))
         restore = current.value if current is not None and isinstance(current.value, int) else 0
-        for _ in range(self.IDENTIFY_BLINKS):
+        for _ in range(max(1, round(seconds / (2 * self.IDENTIFY_PERIOD)))):
             await node.async_set_value(level, 99 if restore == 0 else 0)
             await asyncio.sleep(self.IDENTIFY_PERIOD)
             await node.async_set_value(level, restore)
