@@ -354,7 +354,8 @@ async def test_the_pairing_window_closes_early(controller: ZwaveController, netw
     await wait_until(
         lambda: controller._controller().inclusion_state == InclusionState.IDLE, 5, "the inclusion to stop"
     )
-    assert controller._closing_window is not None and controller._closing_window.cancelled()
+    assert (window := controller._closing_window) is not None
+    await wait_until(window.cancelled, 5, "the window's timer to end")  # cancel() only asks for it
 
 
 async def test_a_device_bootstrapping_when_the_window_closes_early_still_includes_securely(
