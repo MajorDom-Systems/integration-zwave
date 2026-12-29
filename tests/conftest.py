@@ -2,6 +2,7 @@
 
 from collections.abc import AsyncIterator
 from typing import Any
+from unittest.mock import AsyncMock
 
 import pytest
 from majordom_integration_sdk import Endpoint, Peripherals, Platform
@@ -19,6 +20,12 @@ def platform() -> Platform:
 @pytest.fixture
 def output() -> RecordingControllerOutput:
     return RecordingControllerOutput()
+
+
+@pytest.fixture(autouse=True)
+def no_picture_lookup(monkeypatch: pytest.MonkeyPatch):
+    """No test asks the real site for pictures."""
+    monkeypatch.setattr("majordom_zwave.pictures.find_picture", AsyncMock(return_value=None))
 
 
 @pytest.fixture
